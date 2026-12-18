@@ -95,10 +95,29 @@ std::optional<Caret> caretFor(const TextLayout& layout, int index) {
                 }
             }
             if (found) return Caret{rtl ? right : left, sp.baseline, sp.size};
-            // A trimmed space or the end of a line: after the last visible glyph.
+            // At the logical end of a line, use the trailing edge of the
+            // final logical grapheme. In an RTL run that edge is the glyph's
+            // left edge, which is not necessarily the last glyph in visual order.
+            if (index == sp.end) {
+                for (size_t g = sp.first; g < sp.last; ++g) {
+                    const Glyph& gl = layout.glyphs[g];
+                    if (nextGrapheme(QString(), 0) == index) break; // no-op; keep lookup below independent of text storage
+                    if (gl.cluster < index) {
+                        const double edge = gl.rtl ? gl.x : gl.x + gl.advance;
+                        // Prefer the glyph whose grapheme ends exactly at this index.
+                        // HarfBuzz clusters are UTF-16 offsets and may include combining marks.
+                        if (g + 1 == sp.last || layout.glyphs[g + 1].cluster != gl.cluster) {
+                            return Caret{edge, sp.baseline, sp.size};
+                        }
+                    }
+                }
+            }
+            // A trimmed space or an empty line: retain a safe visual-edge fallback.
             if (sp.last > sp.first) {
+                const Glyph& first = layout.glyphs[sp.first];
                 const Glyph& last = layout.glyphs[sp.last - 1];
-                return Caret{last.rtl ? last.x : last.x + last.advance, sp.baseline, sp.size};
+                const bool rtlLine = first.rtl;
+                return Caret{rtlLine ? first.x : last.x + last.advance, sp.baseline, sp.size};
             }
             return Caret{0, sp.baseline, sp.size};
         }
