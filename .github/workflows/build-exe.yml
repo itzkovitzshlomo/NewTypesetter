@@ -59,8 +59,25 @@ jobs:
       - name: Test
         shell: pwsh
         run: |
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --test-dir build -C Release --output-on-failure --no-compress-output
           if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+
+      - name: Show failing test output
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem build -Recurse -Filter "test_*.exe" | ForEach-Object {
+            Write-Host "===== $($_.Name) ====="
+            & $_.FullName 2>&1 | Select-String -Pattern "FAIL|Loc:|Actual|Expected|Totals" | ForEach-Object { $_.Line }
+          }
+          if (Test-Path build/Testing/Temporary/LastTest.log) { Get-Content build/Testing/Temporary/LastTest.log -Tail 300 }
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-logs
+          path: build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
 
       - name: Package (EXE + Qt and vcpkg DLLs)
         shell: pwsh
@@ -100,11 +117,9 @@ jobs:
         run: |
           $p = Start-Process -FilePath "$PWD/dist/NewTypesetter.exe" -PassThru
           Start-Sleep -Seconds 10
-          if ($p.HasExited) {
-            throw "NewTypesetter.exe exited early with code $($p.ExitCode)"
-          }
+          if ($p.HasExited) { throw "NewTypesetter.exe exited early with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id -Force
-          Write-Host "Smoke test passed: the application started and stayed running."
+          Write-Host "Smoke test passed."
 
       - name: Create zip and SHA-256 checksum
         shell: pwsh
