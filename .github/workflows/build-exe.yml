@@ -66,12 +66,32 @@ jobs:
         if: failure()
         shell: pwsh
         run: |
-          Get-ChildItem build -Recurse -Filter "test_*.exe" | ForEach-Object {
-            Write-Host "===== $($_.Name) ====="
-            & $_.FullName 2>&1 | Select-String -Pattern "FAIL|Loc:|Actual|Expected|Totals" | ForEach-Object { $_.Line }
-          }
-          if (Test-Path build/Testing/Temporary/LastTest.log) { Get-Content build/Testing/Temporary/LastTest.log -Tail 300 }
+          $exe = (Resolve-Path "build/Release/test_text_editing.exe").Path
+          Write-Host "===== Full QtTest output ====="
+          & $exe -v2 2>&1 | ForEach-Object { Write-Host "$_" }
+          $fullCode = $LASTEXITCODE
+          Write-Host "FULL_EXIT_CODE=$fullCode"
 
+          $functions = @(
+            "graphemesKeepMarksWithBase",
+            "wordAndParagraphBoundaries",
+            "directionFollowsFirstStrongCharacter",
+            "caretAndHitTestAgree",
+            "styleFollowsLineBreaks",
+            "removingBreakDropsItsStyle",
+            "typingInOneWordIsOneUndoStep"
+          )
+          foreach ($fn in $functions) {
+            Write-Host "===== ISOLATED TEST: $fn ====="
+            & $exe $fn -v2 2>&1 | ForEach-Object { Write-Host "$_" }
+            $code = $LASTEXITCODE
+            Write-Host "TEST_EXIT_CODE[$fn]=$code"
+          }
+
+          Write-Host "===== CTest LastTest.log ====="
+          if (Test-Path build/Testing/Temporary/LastTest.log) {
+            Get-Content build/Testing/Temporary/LastTest.log
+          }
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
