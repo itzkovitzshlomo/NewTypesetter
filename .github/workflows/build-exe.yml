@@ -59,8 +59,45 @@ jobs:
       - name: Test
         shell: pwsh
         run: |
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --test-dir build -C Release --output-on-failure --no-compress-output
           if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+
+      - name: Show failing test output
+        if: failure()
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "build/Release/test_text_editing.exe").Path
+          Write-Host "===== Full QtTest output ====="
+          & $exe -v2 2>&1 | ForEach-Object { Write-Host "$_" }
+          $fullCode = $LASTEXITCODE
+          Write-Host "FULL_EXIT_CODE=$fullCode"
+
+          $functions = @(
+            "graphemesKeepMarksWithBase",
+            "wordAndParagraphBoundaries",
+            "directionFollowsFirstStrongCharacter",
+            "caretAndHitTestAgree",
+            "styleFollowsLineBreaks",
+            "removingBreakDropsItsStyle",
+            "typingInOneWordIsOneUndoStep"
+          )
+          foreach ($fn in $functions) {
+            Write-Host "===== ISOLATED TEST: $fn ====="
+            & $exe $fn -v2 2>&1 | ForEach-Object { Write-Host "$_" }
+            $code = $LASTEXITCODE
+            Write-Host "TEST_EXIT_CODE[$fn]=$code"
+          }
+
+          Write-Host "===== CTest LastTest.log ====="
+          if (Test-Path build/Testing/Temporary/LastTest.log) {
+            Get-Content build/Testing/Temporary/LastTest.log
+          }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-logs
+          path: build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
 
       - name: Package (EXE + Qt and vcpkg DLLs)
         shell: pwsh
@@ -100,11 +137,9 @@ jobs:
         run: |
           $p = Start-Process -FilePath "$PWD/dist/NewTypesetter.exe" -PassThru
           Start-Sleep -Seconds 10
-          if ($p.HasExited) {
-            throw "NewTypesetter.exe exited early with code $($p.ExitCode)"
-          }
+          if ($p.HasExited) { throw "NewTypesetter.exe exited early with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id -Force
-          Write-Host "Smoke test passed: the application started and stayed running."
+          Write-Host "Smoke test passed."
 
       - name: Create zip and SHA-256 checksum
         shell: pwsh
