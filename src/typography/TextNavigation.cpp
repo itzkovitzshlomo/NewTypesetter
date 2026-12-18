@@ -95,10 +95,34 @@ std::optional<Caret> caretFor(const TextLayout& layout, int index) {
                 }
             }
             if (found) return Caret{rtl ? right : left, sp.baseline, sp.size};
-            // A trimmed space or the end of a line: after the last visible glyph.
+            // At the logical end of a line, use the trailing edge of the
+            // glyph cluster with the greatest logical UTF-16 index. In a pure
+            // RTL run this is the left edge of the first visual glyph, not the
+            // right edge of the last visual glyph.
+            if (index == sp.end && sp.last > sp.first) {
+                int lastCluster = std::numeric_limits<int>::min();
+                double left = std::numeric_limits<double>::max();
+                double right = std::numeric_limits<double>::lowest();
+                bool rtl = false;
+                for (size_t g = sp.first; g < sp.last; ++g) {
+                    const Glyph& gl = layout.glyphs[g];
+                    if (gl.cluster > lastCluster) {
+                        lastCluster = gl.cluster;
+                        left = gl.x;
+                        right = gl.x + gl.advance;
+                        rtl = gl.rtl;
+                    } else if (gl.cluster == lastCluster) {
+                        left = std::min(left, gl.x);
+                        right = std::max(right, gl.x + gl.advance);
+                    }
+                }
+                return Caret{rtl ? left : right, sp.baseline, sp.size};
+            }
+            // A trimmed space or an empty line: use the visual trailing edge.
             if (sp.last > sp.first) {
+                const Glyph& first = layout.glyphs[sp.first];
                 const Glyph& last = layout.glyphs[sp.last - 1];
-                return Caret{last.rtl ? last.x : last.x + last.advance, sp.baseline, sp.size};
+                return Caret{first.rtl ? first.x : last.x + last.advance, sp.baseline, sp.size};
             }
             return Caret{0, sp.baseline, sp.size};
         }
