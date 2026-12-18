@@ -1,0 +1,140 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test, package (Windows x64)
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      QT_QPA_PLATFORM: offscreen
+      HAS_SIGNING_CERT: ${{ secrets.WINDOWS_PFX_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6.8 (MSVC 2022, x64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Configure (CMake with vcpkg manifest - HarfBuzz, ICU, zlib)
+        shell: pwsh
+        run: |
+          if (-not $env:QT_ROOT_DIR) { throw "QT_ROOT_DIR is not set; Qt install failed" }
+          if (-not $env:VCPKG_INSTALLATION_ROOT) { throw "VCPKG_INSTALLATION_ROOT is not set" }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR" `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+
+      - name: Check fonts used by the tests
+        shell: pwsh
+        run: |
+          if (-not ((Test-Path "C:/Windows/Fonts/david.ttf") -or (Test-Path "C:/Windows/Fonts/times.ttf"))) {
+            Write-Warning "No Hebrew-capable system font found; shaping tests may fail."
+          }
+
+      - name: Test
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+
+      - name: Package (EXE + Qt and vcpkg DLLs)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/Release/NewTypesetter.exe dist/
+          $dlls = Get-ChildItem build/Release -Filter *.dll -ErrorAction SilentlyContinue
+          if (-not $dlls) {
+            $dlls = Get-ChildItem build -Recurse -Filter *.dll |
+              Where-Object { $_.FullName -match 'vcpkg_installed[\\/].*x64-windows[\\/]bin' }
+          }
+          $dlls | Copy-Item -Destination dist/
+          windeployqt --release --compiler-runtime --no-translations dist/NewTypesetter.exe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Sign EXE (only when the signing secrets are set)
+        if: env.HAS_SIGNING_CERT == 'true'
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '[\\/]x64[\\/]' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $pfx = "$env:RUNNER_TEMP/cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
+          & $signtool.FullName sign /f $pfx /p $env:PFX_PASSWORD /fd SHA256 `
+            /tr http://timestamp.digicert.com /td SHA256 dist/NewTypesetter.exe
+          $code = $LASTEXITCODE
+          Remove-Item $pfx -ErrorAction SilentlyContinue
+          if ($code -ne 0) { throw "Signing failed" }
+
+      - name: Smoke test (the EXE starts and stays up)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$PWD/dist/NewTypesetter.exe" -PassThru
+          Start-Sleep -Seconds 10
+          if ($p.HasExited) {
+            throw "NewTypesetter.exe exited early with code $($p.ExitCode)"
+          }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "Smoke test passed: the application started and stayed running."
+
+      - name: Create zip and SHA-256 checksum
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/* -DestinationPath NewTypesetter-windows-x64.zip -Force
+          $hash = (Get-FileHash NewTypesetter-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  NewTypesetter-windows-x64.zip" | Out-File -Encoding ascii NewTypesetter-windows-x64.zip.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NewTypesetter-windows
+          path: |
+            NewTypesetter-windows-x64.zip
+            NewTypesetter-windows-x64.zip.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NewTypesetter-windows
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            NewTypesetter-windows-x64.zip
+            NewTypesetter-windows-x64.zip.sha256
+          generate_release_notes: true
