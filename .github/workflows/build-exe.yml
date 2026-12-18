@@ -62,6 +62,7 @@ jobs:
           ctest --test-dir build -C Release --output-on-failure --no-compress-output
           if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
 
+      # Diagnostic run includes the RTL caret boundary fix.
       - name: Show failing test output
         if: failure()
         shell: pwsh
